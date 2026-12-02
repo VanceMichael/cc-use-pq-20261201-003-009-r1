@@ -15,8 +15,8 @@ export interface Reservation extends Interval {
   demand: number
 }
 
-export function requireCondition<T>(condition: T, code: string, message: string): asserts condition {
-  if (!condition) throw new BusinessError(code, message)
+export function requireCondition<T>(condition: T, code: string, message: string, detail: unknown = null): asserts condition {
+  if (!condition) throw new BusinessError(code, message, detail)
 }
 
 export function interval(start: number, end: number): Interval {

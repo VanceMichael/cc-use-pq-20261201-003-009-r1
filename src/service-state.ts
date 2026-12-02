@@ -4,7 +4,7 @@ import { clearance, type Handoff, type Operator } from './turnover/handoff.js'
 import type { FreightBooking } from './operations/freight.js'
 import type { Gate } from './visitors/gate.js'
 import type { Ticket } from './visitors/tickets.js'
-import { notice, type NoticeKind } from './operations/notices.js'
+import { notice, type Newsletter, type NoticeKind } from './operations/notices.js'
 import { Ledger, type Envelope, type ReadView, type WriteView } from './storage/ledger.js'
 
 export interface Action {
@@ -60,11 +60,13 @@ export class VenueState {
     return clearance(db.list<Handoff>('handoffs'), event, predecessor, minute)
   }
 
-  send(db: WriteView, event: ScheduledEvent, kind: NoticeKind, minute: number, text: string): void {
-    const { bulletin, deliveries } = notice(event, db.version, kind, minute, text)
+  send(db: WriteView, event: ScheduledEvent, kind: NoticeKind, minute: number, text: string,
+    extra: Newsletter = {}): void {
+    const { bulletin, deliveries } = notice(event, db.version, kind, minute, text, extra)
     db.set('bulletins', bulletin.id, bulletin)
     db.setAll('deliveries', deliveries)
-    db.emit('notice.published', event.id, { bulletinId: bulletin.id, kind })
+    db.emit('notice.published', event.id, { bulletinId: bulletin.id, kind,
+      effective: bulletin.effective, candidateId: bulletin.candidateId })
   }
 
   requireOrganizer(actor: Operator, event: Pick<ScheduledEvent, 'organizerId'>): void {

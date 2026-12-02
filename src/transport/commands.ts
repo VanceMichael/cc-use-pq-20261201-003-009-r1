@@ -4,10 +4,12 @@ import { TurnoverDesk } from '../turnover/desk.js'
 import { CommissioningDesk } from '../turnover/commissioning.js'
 import { DockDesk } from '../operations/dock-desk.js'
 import { AdmissionDesk } from '../visitors/admission-desk.js'
+import { ExpediteDesk } from '../planning/expediting.js'
 import { ControlBoard } from '../operations/control-board.js'
 import { steps } from '../turnover/handoff.js'
 import { type Action, VenueState } from '../service-state.js'
-import { eventProposal, fields, fitoutReport, freightInput, integer, known, option, string, ticketInput } from './input.js'
+import { candidateSpec, eventProposal, fields, fitoutReport, freightInput, integer, known, option, string,
+  ticketInput } from './input.js'
 
 type Handler = (action: Action, raw: unknown) => unknown
 
@@ -27,6 +29,7 @@ export class CommandRouter {
     const freight = new DockDesk(state)
     const fitout = new CommissioningDesk(state)
     const admissions = new AdmissionDesk(state)
+    const expedite = new ExpediteDesk(state)
     const board = this.board = new ControlBoard(state)
     this.commands = new Map<string, Handler>([
       ['schedule', (action, raw) => agenda.schedule(action, eventProposal(raw))],
@@ -122,6 +125,37 @@ export class CommandRouter {
       ['gate-exit', (action, raw) => {
         const data = known(fields(raw), ['ticketId', 'eventId'])
         return admissions.exit(action, string(data, 'ticketId'), string(data, 'eventId'))
+      }],
+      ['expedite-start', (action, raw) => {
+        const data = known(fields(raw), ['candidateId', 'eventId', 'proposal', 'revision', 'reason', 'note',
+          'departments', 'waitMinutes'])
+        return expedite.start(action, string(data, 'candidateId'), string(data, 'eventId'), candidateSpec({
+          proposal: data.proposal, revision: data.revision, reason: data.reason, note: data.note,
+          departments: data.departments, waitMinutes: data.waitMinutes,
+        }))
+      }],
+      ['expedite-change', (action, raw) => {
+        const data = known(fields(raw), ['candidateId', 'proposal', 'revision', 'reason', 'note',
+          'departments', 'waitMinutes'])
+        return expedite.change(action, string(data, 'candidateId'),
+          candidateSpec({ proposal: data.proposal, revision: data.revision, reason: data.reason,
+            note: data.note, departments: data.departments, waitMinutes: data.waitMinutes }))
+      }],
+      ['expedite-confirm', (action, raw) => {
+        const data = known(fields(raw), ['candidateId', 'version'])
+        return expedite.confirm(action, string(data, 'candidateId'), integer(data, 'version'))
+      }],
+      ['expedite-fail', (action, raw) => {
+        const data = known(fields(raw), ['candidateId', 'reason'])
+        return expedite.fail(action, string(data, 'candidateId'), string(data, 'reason'))
+      }],
+      ['expedite-activate', (action, raw) => {
+        const data = known(fields(raw), ['candidateId'])
+        return expedite.activate(action, string(data, 'candidateId'))
+      }],
+      ['expedite-expire', (action, raw) => {
+        known(fields(raw), [])
+        return expedite.expire(action)
       }],
       ['notice-acknowledge', (action, raw) => {
         const data = known(fields(raw), ['deliveryId'])

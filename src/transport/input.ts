@@ -1,5 +1,6 @@
 import { BusinessError, identifier, label, requireCondition } from '../domain.js'
 import { eventKinds, zonesKinds, type EventProposal, type ResourcePool, type Site, type Zone } from '../planning/agenda.js'
+import { departments, reasons, type CandidateSpec, type Department } from '../planning/expedite.js'
 import { purposes, type BookingInput } from '../operations/freight.js'
 import { ticketClasses, type TicketInput } from '../visitors/tickets.js'
 import type { FitoutReport } from '../turnover/fitout.js'
@@ -65,6 +66,23 @@ export function eventProposal(value: unknown): EventProposal {
     audienceLimit: integer(body, 'audienceLimit'),
     crew: integer(body, 'crew'),
     watts: integer(body, 'watts'),
+  }
+}
+
+function departmentsInput(object: Fields, key: string): Department[] {
+  const value = object[key]
+  requireCondition(Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string'),
+    'INVALID_BODY', key + ' must be a non-empty array of department names')
+  return value.map(item => option({ value: item }, 'value', departments))
+}
+
+export function candidateSpec(value: unknown): CandidateSpec {
+  const body = known(fields(value), ['proposal', 'revision', 'reason', 'note', 'departments', 'waitMinutes'])
+  return {
+    proposal: eventProposal(body.proposal), revision: integer(body, 'revision'),
+    reason: option(body, 'reason', reasons), note: string(body, 'note'),
+    departments: departmentsInput(body, 'departments'),
+    waitMinutes: integer(body, 'waitMinutes'),
   }
 }
 

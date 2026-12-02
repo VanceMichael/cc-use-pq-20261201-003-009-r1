@@ -1,5 +1,5 @@
 import { BusinessError, clock, identifier, label, requireCondition } from '../domain.js'
-import { Agenda, type Closure, type EventProposal, type ScheduledEvent } from './agenda.js'
+import { Agenda, liveClaims, type Closure, type EventProposal, type ResourceClaim, type ScheduledEvent } from './agenda.js'
 import { requireItem } from '../domain.js'
 import { linkHandoffs, roleIs, type Handoff } from '../turnover/handoff.js'
 import { invalidateBookings, type FreightBooking } from '../operations/freight.js'
@@ -8,6 +8,8 @@ import { newGate } from '../visitors/gate.js'
 import { transferTickets, voidEventTickets, type Ticket } from '../visitors/tickets.js'
 import { type Action, VenueState } from '../service-state.js'
 import type { WriteView } from '../storage/ledger.js'
+import { expired, type Candidate } from './expedite.js'
+import { supersedeCandidates } from './expediting.js'
 
 export class Bookings {
   constructor(private readonly state: VenueState) {}
@@ -17,7 +19,7 @@ export class Bookings {
     return this.state.run(action, 'schedule', proposal, db => {
       requireCondition(!db.get('events', proposal.id), 'EVENT_EXISTS', 'Event already exists')
       requireCondition(clock(action.minute) <= proposal.setup.start, 'EVENT_IN_PAST', 'Cannot book an event after its setup starts')
-      const description = this.reserve(db, this.state.agenda, proposal)
+      const description = this.reserve(db, this.state.agenda, proposal, action.minute)
       const event: ScheduledEvent = { ...description, revision: 1, state: 'scheduled' }
       this.putWithHandoff(db, event)
       db.emit('event.scheduled', event.id, { event })
@@ -33,7 +35,7 @@ export class Bookings {
       requireCondition(proposal.organizerId === old.organizerId, 'OWNER_LOCKED', 'Organizer cannot be reassigned')
       this.canAlter(db, old, revision, action.minute)
       requireCondition(clock(action.minute) <= proposal.setup.start, 'EVENT_IN_PAST', 'New setup is already under way')
-      const event: ScheduledEvent = { ...this.reserve(db, this.state.agenda, proposal),
+      const event: ScheduledEvent = { ...this.reserve(db, this.state.agenda, proposal, action.minute),
         revision: old.revision + 1, state: 'scheduled' }
       const tickets = db.list<Ticket>('tickets')
       const ticketIds = transferTickets(tickets, old, event)
@@ -42,6 +44,7 @@ export class Bookings {
       const voidSlots = invalidateBookings(freight, old.id, 'Schedule changed')
       db.setAll('freight', voidSlots.map(id => requireItem(freight, id, 'Booking')))
       this.putWithHandoff(db, event)
+      supersedeCandidates(this.state, db, event.id, action.minute, 'Schedule changed outside the candidate')
       db.emit('event.revised', event.id, { previousRevision: old.revision, event, ticketIds, voidSlots })
       this.state.send(db, event, 'revised', action.minute, label(reason))
       return { event, ticketIds, voidSlots }
@@ -61,6 +64,7 @@ export class Bookings {
       db.setAll('freight', voidSlots.map(key => requireItem(freight, key, 'Booking')))
       db.setAll('tickets', ticketIds.map(key => requireItem(tickets, key, 'Ticket')))
       this.putWithHandoff(db, event)
+      supersedeCandidates(this.state, db, id, action.minute, 'Event cancelled')
       db.emit('event.cancelled', id, { previousRevision: old.revision, ticketIds, voidSlots })
       this.state.send(db, event, 'cancelled', action.minute, label(reason))
       return { event, ticketIds, voidSlots }
@@ -89,8 +93,13 @@ export class Bookings {
       'EVENT_UNDER_WAY', 'Physical operations already started')
   }
 
-  private reserve(db: WriteView, agenda: Agenda, proposal: EventProposal) {
-    return agenda.reserve(proposal, this.state.events(db), [...db.list<Closure>('closures').values()])
+  // An accepted event already owns its slots. A confirmed candidate hold only keeps an unbooked
+  // window free; it never displaces the accepted commitments that already occupy the same pool.
+  private reserve(db: WriteView, agenda: Agenda, proposal: EventProposal, minute: number) {
+    const held: ResourceClaim[] = [...db.list<Candidate>('candidates').values()]
+      .filter(item => item.eventId !== proposal.id && item.state === 'confirmed' && !expired(item, minute))
+      .flatMap(item => liveClaims(item.claims, minute))
+    return agenda.reserve(proposal, this.state.events(db), [...db.list<Closure>('closures').values()], held)
   }
 
   private putWithHandoff(db: WriteView, event: ScheduledEvent): void {

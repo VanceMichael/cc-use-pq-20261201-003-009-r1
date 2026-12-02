@@ -8,6 +8,7 @@ import { ticketTotals, type Ticket } from '../visitors/tickets.js'
 import { operationsBoard } from './readiness.js'
 import { dockBoard, type FreightBooking } from './freight.js'
 import { acknowledge, inbox, publicNotices, type Delivery, type Notice } from './notices.js'
+import { assessedFor, eventCandidates } from '../planning/expediting.js'
 
 export class ControlBoard {
   constructor(private readonly service: VenueState) {}
@@ -23,9 +24,17 @@ export class ControlBoard {
           : current < event.publicHours.start ? 'upcoming'
             : admission(gate, event, previous, current).allowed ? 'admitting'
               : gate.closedAt !== null && gate.closedAt <= current ? 'closed' : 'waiting'
+        // The public timetable always names the effective revision. A provisional candidate is
+        // exposed separately as the assessed alternative, never as the current schedule.
+        const assessed = assessedFor(db, event.id, event.revision)
         return {
           id: event.id, title: event.title, kind: event.kind, revision: event.revision,
           zone: this.service.agenda.zone(event.zoneId).name, publicHours: event.publicHours, state,
+          pendingRevision: assessed ? {
+            candidateId: assessed.id, candidateVersion: assessed.version, state: assessed.state,
+            publicHours: assessed.proposal.publicHours, confirmedAt: assessed.confirmedAt,
+            deadline: assessed.deadline,
+          } : null,
         }
       })
       return { version: db.version, events: summaries }
@@ -51,10 +60,12 @@ export class ControlBoard {
       const predecessor = event.state === 'scheduled'
         ? this.service.predecessorBlock(db, event, now) : null
       const attendance = ticketTotals(db.list<Ticket>('tickets').values(), event)
-      const vehicles = [...db.list<FreightBooking>('freight').values()]
-        .filter(item => item.eventId === event.id && item.state === 'inside').map(item => item.id)
+      const freight = [...db.list<FreightBooking>('freight').values()].filter(item => item.eventId === event.id)
+        .sort((a, b) => a.start - b.start || textCompare(a.id, b.id))
+      const vehicles = freight.filter(item => item.state === 'inside').map(item => item.id)
       return {
-        version: db.version, event, handoff, gate, fitout, attendance, vehicles,
+        version: db.version, event, handoff, gate, fitout, attendance, vehicles, freight,
+        candidates: eventCandidates(db, event.id),
         current: {
           predecessor, commissioning: { state: fitout.stage, pending: pendingTests(fitout) },
           admissions: admission(gate, event, predecessor, now),
@@ -98,6 +109,27 @@ export class ControlBoard {
       const dock = this.service.agenda.dock(identifier(dockId))
       return { version: db.version, capacity: dock.capacity,
         ...dockBoard(db.list<FreightBooking>('freight').values(), dock.id, minute) }
+    })
+  }
+
+  // Which notice is currently in force for each activity, and which proposal is still being assessed.
+  publicExpedite() {
+    return this.service.ledger.read(db => {
+      const notices = [...db.list<Notice>('bulletins').values()].filter(item => item.targets.includes('public'))
+      const live = notices.filter(item => item.effective)
+      const current = live.filter(item => !live.some(other => other.eventId === item.eventId &&
+        other.version > item.version))
+      const assessed = notices.filter(item => item.kind === 'revision-proposed').filter(item =>
+        !notices.some(other => other.candidateId === item.candidateId && other.kind === 'revision-failed' &&
+          other.version > item.version))
+        .filter(item => !live.some(other => other.eventId === item.eventId && other.version > item.version))
+      return { version: db.version, entries: current.map(({ id, eventId, eventRevision, kind, publicStart,
+        publicEnd, effective, candidateId, deadline }) =>
+        ({ id, eventId, eventRevision, kind, publicStart, publicEnd, effective, candidateId, deadline })),
+      proposed: assessed.map(({ id, version, eventId, eventRevision, publicStart, publicEnd, effective,
+        candidateId, candidateVersion, deadline }) =>
+        ({ id, version, eventId, eventRevision, publicStart, publicEnd, effective, candidateId,
+          candidateVersion, deadline })) }
     })
   }
 

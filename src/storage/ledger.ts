@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { BusinessError, identifier, quantity, requireCondition } from '../domain.js'
 
-export type Bucket = 'events' | 'fitouts' | 'handoffs' | 'closures' | 'freight' | 'tickets' | 'gates' | 'bulletins' | 'deliveries'
+export type Bucket = 'events' | 'fitouts' | 'handoffs' | 'closures' | 'freight' | 'tickets' | 'gates' |
+  'bulletins' | 'deliveries' | 'candidates'
 
 interface Entity {
   id: string

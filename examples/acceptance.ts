@@ -92,6 +92,62 @@ try {
   const bulletin = (await request('/v1/public/notices')).body
   assert(bulletin.entries.some((item: {kind: string}) => item.kind === 'admissions-open'))
   console.log('Facility release and commissioning permit admission. Restart preserves one scan and public notice.')
+
+  // Close the concert down completely so the conference has no unreleased predecessor.
+  now = 160
+  await send('gate', 'gate-exit', {eventId: 'music', ticketId: 'party'})
+  await send('gate', 'gate-close', {eventId: 'music'})
+  await send('facilities', 'handoff-start', {eventId: 'music'})
+  for (const [actor, step] of [['logistics', 'clear'], ['facilities', 'clean'], ['electrical', 'isolate'], ['inspector', 'inspect']]) {
+    await send(actor, 'handoff-sign', {eventId: 'music', step, receipt: 'close-' + step})
+  }
+  await send('facilities', 'handoff-release', {eventId: 'music'})
+
+  const gala = proposal('gala', 300, 'conference')
+  await send('organizer', 'schedule', gala)
+  await send('organizer', 'dock-reserve', {id: 'gala-truck', eventId: 'gala', vehicle: 'GALA', purpose: 'inbound',
+    bays: 1, start: 300, end: 305, contact: 'Exhibitor', cargo: 'Conference kit'})
+  const prepared = await send('organizer', 'expedite-start', {candidateId: 'gala.one', eventId: 'gala', revision: 1,
+    proposal: proposal('gala', 400, 'conference'), reason: 'public-change', note: 'Licence condition',
+    departments: ['logistics', 'facilities'], waitMinutes: 5})
+  assert.equal(prepared.result.state, 'preparing')
+  for (const actor of ['organizer', 'logistics', 'facilities']) {
+    await send(actor, 'expedite-confirm', {candidateId: 'gala.one', version: 1})
+  }
+  now = 200
+  const lapsed = await send('facilities', 'expedite-expire', {})
+  assert.deepEqual(lapsed.result.expired, ['gala.one'])
+  const stillOld = (await request('/v1/public/schedule')).body.events.find((row: {id: string}) => row.id === 'gala')
+  assert.equal(stillOld.revision, 1)
+  assert.equal(stillOld.pendingRevision, null)
+  const failedNotice = (await request('/v1/public/notices')).body.entries.at(-1)
+  assert.equal(failedNotice.kind, 'revision-failed')
+  assert.equal(failedNotice.effective, false)
+
+  // Under the unchanged contract the accepted truck still enters and leaves on its own slot.
+  now = 300
+  await send('logistics', 'dock-arrive', {bookingId: 'gala-truck', vehicle: 'GALA'})
+  await send('logistics', 'dock-depart', {bookingId: 'gala-truck', dockId: 'dock'})
+  console.log('A failed candidate leaves the old timetable and its accepted arrival untouched.')
+
+  const galaAttempt = await send('organizer', 'expedite-start', {candidateId: 'gala.two', eventId: 'gala', revision: 1,
+    proposal: proposal('gala', 500, 'conference'), reason: 'department-request', note: 'Final slot',
+    departments: ['logistics', 'facilities'], waitMinutes: 30})
+  void galaAttempt
+  for (const actor of ['organizer', 'logistics', 'facilities']) {
+    await send(actor, 'expedite-confirm', {candidateId: 'gala.two', version: 1})
+  }
+  const switched = await send('organizer', 'expedite-activate', {candidateId: 'gala.two'})
+  assert.equal(switched.result.event.revision, 2)
+  const view = (await request('/v1/events/gala', 'facilities')).body
+  assert.equal(view.gate.revision, 2)
+  assert.equal(view.fitout.revision, 2)
+  assert.equal(view.handoff.revision, 2)
+  const effective = (await request('/v1/public/expedite', undefined)).body.entries
+    .find((row: {eventId: string}) => row.eventId === 'gala')
+  assert.equal(effective.eventRevision, 2)
+  assert.equal(effective.publicStart, 510)
+  console.log('The next candidate is confirmed, then gate, fit-out and public notice switch together.')
 } finally {
   await service?.stop()
   await rm(directory, {recursive:true, force:true})

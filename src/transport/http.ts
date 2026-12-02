@@ -137,6 +137,10 @@ function getResponse(router: CommandRouter, directory: OperatorDirectory, req: I
     allowedQuery(url, ['after', 'limit'])
     return router.board.publicBulletins(queryInt(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER), queryInt(url, 'limit', 100, 1, 500))
   }
+  if (path === '/v1/public/expedite') {
+    allowedQuery(url, [])
+    return router.board.publicExpedite()
+  }
   const actor = directory.authenticate(req.headers.authorization)
   if (path === '/v1/operations') {
     allowedQuery(url, ['horizon'])

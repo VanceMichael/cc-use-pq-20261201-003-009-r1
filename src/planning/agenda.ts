@@ -53,6 +53,22 @@ export interface Closure extends Interval {
   reason: string
 }
 
+export interface ResourceClaim {
+  holder: string
+  eventId: string
+  resource: 'crew' | 'power'
+  phase: 'setup' | 'teardown' | 'public'
+  pool: string
+  interval: Interval
+  demand: number
+}
+
+// A candidate hold stops protecting a window once that window has begun.
+export function liveClaims(claims: readonly ResourceClaim[], minute: number): ResourceClaim[] {
+  const now = clock(minute)
+  return claims.filter(claim => claim.interval.start > now)
+}
+
 const allowedZones: Record<EventKind, readonly ZoneKind[]> = {
   fair: ['hall', 'outdoor'],
   concert: ['hall', 'outdoor'],
@@ -117,7 +133,8 @@ export class Agenda {
     }
   }
 
-  reserve(value: EventProposal, events: ScheduledEvent[], closures: Closure[]): EventProposal {
+  reserve(value: EventProposal, events: ScheduledEvent[], closures: Closure[],
+    claims: readonly ResourceClaim[] = []): EventProposal {
     const event = this.proposal(value)
     const zone = this.zone(event.zoneId)
     const window = occupation(event)
@@ -133,6 +150,7 @@ export class Agenda {
       }
     }
     const combined = [...scheduled, { ...event, revision: 0, state: 'scheduled' } satisfies ScheduledEvent]
+    const held = claims.filter(claim => claim.holder !== event.id)
     const crewSlots: Reservation[] = []
     const powerSlots: Reservation[] = []
     for (const item of combined) {
@@ -146,6 +164,13 @@ export class Agenda {
       if (itemZone.powerBus === zone.powerBus) {
         powerSlots.push({ start: item.setup.start, end: item.publicHours.end, key: item.id, demand: item.watts })
       }
+    }
+    // A hold shadows only the phase the candidate will use, so it cannot inflate another phase.
+    for (const claim of held) {
+      const slot = { ...claim.interval, key: claim.holder, demand: claim.demand }
+      if (claim.resource === 'crew' && claim.pool === zone.crewPool && claim.phase === 'setup') crewSlots.push(slot)
+      if (claim.resource === 'crew' && claim.pool === zone.crewPool && claim.phase === 'teardown') crewSlots.push(slot)
+      if (claim.resource === 'power' && claim.pool === zone.powerBus) powerSlots.push(slot)
     }
     const crewLimit = requireItem(this.crews, zone.crewPool, 'Crew pool').capacity
     const powerLimit = requireItem(this.power, zone.powerBus, 'Power bus').capacity
